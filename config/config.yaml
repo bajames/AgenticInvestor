@@ -1,0 +1,15 @@
+gmail:
+  label: "Investment Review"
+  check_interval: 300  # seconds between checks in daemon mode
+
+anthropic:
+  model: "claude-sonnet-4-5-20250929"
+  max_tokens: 4000
+
+investment:
+  min_confidence: 0.6  # minimum confidence to recommend investing
+  max_allocation: 100000  # maximum suggested allocation in USD
+
+research:
+  web_search_queries: 5  # number of web searches per research area
+  max_pitch_pages: 50  # maximum pages to analyze from pitch deck

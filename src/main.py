@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""
+AgenticInvestor - Main Orchestrator
+
+Monitors Gmail for investment emails and generates analysis reports.
+"""
+
+import sys
+import os
+import json
+import time
+import argparse
+from pathlib import Path
+from datetime import datetime
+
+# Add parent directory to path
+sys.path.insert(0, str(Path(__file__).parent.parent))
+sys.path.insert(0, '/workspace/group/google_integration')
+
+from src.email_monitor import EmailMonitor
+from src.company_research import CompanyResearcher
+from src.founder_research import FounderResearcher
+from src.pitch_analyzer import PitchAnalyzer
+from src.investment_scorer import InvestmentScorer
+from integrations.google import GoogleAuthManager, GmailClient
+
+import yaml
+
+
+class AgenticInvestor:
+    """Main orchestrator for investment analysis."""
+
+    def __init__(self, config_path: str = None):
+        """
+        Initialize AgenticInvestor.
+
+        Args:
+            config_path: Path to config.yaml file
+        """
+        if config_path is None:
+            config_path = Path(__file__).parent.parent / 'config' / 'config.yaml'
+
+        with open(config_path) as f:
+            self.config = yaml.safe_load(f)
+
+        # Initialize modules
+        self.email_monitor = EmailMonitor(self.config['gmail']['label'])
+        self.company_researcher = CompanyResearcher(model=self.config['anthropic']['model'])
+        self.founder_researcher = FounderResearcher(model=self.config['anthropic']['model'])
+        self.pitch_analyzer = PitchAnalyzer(model=self.config['anthropic']['model'])
+        self.investment_scorer = InvestmentScorer(model=self.config['anthropic']['model'])
+
+        # Setup data directory
+        self.data_dir = Path(__file__).parent.parent / 'data' / 'analysis'
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+
+        # Gmail for sending results
+        self.auth = GoogleAuthManager()
+        self.gmail = GmailClient(self.auth)
+
+    def process_email(self, message_id: str) -> Dict:
+        """
+        Process a single investment email.
+
+        Args:
+            message_id: Gmail message ID
+
+        Returns:
+            Dict with full analysis
+        """
+        print(f"\n{'='*60}")
+        print(f"Processing email: {message_id}")
+        print(f"{'='*60}\n")
+
+        # 1. Extract email details
+        print("1. Extracting email details...")
+        email_details = self.email_monitor.get_email_details(message_id)
+        company_info = self.email_monitor.extract_company_info(email_details)
+
+        company_name = company_info.get('company_name') or 'Unknown_Company'
+        print(f"   Company: {company_name}")
+        print(f"   Attachments: {len(company_info['attachments'])}")
+
+        # 2. Download and analyze pitch deck (if available)
+        pitch_analysis = None
+        if company_info['attachments']:
+            print("\n2. Analyzing pitch deck...")
+            for attachment in company_info['attachments']:
+                filename = attachment['filename'].lower()
+                if filename.endswith(('.pdf', '.ppt', '.pptx')):
+                    print(f"   Downloading: {attachment['filename']}")
+
+                    # Download attachment
+                    attachment_path = self.email_monitor.download_attachment(
+                        message_id,
+                        attachment['attachmentId'],
+                        attachment['filename'],
+                        self.data_dir
+                    )
+
+                    print(f"   Analyzing: {attachment['filename']}")
+                    pitch_analysis = self.pitch_analyzer.process_attachment(
+                        attachment_path,
+                        company_name
+                    )
+
+                    if 'error' in pitch_analysis:
+                        print(f"   Warning: {pitch_analysis['error']}")
+                    else:
+                        print(f"   ✓ Pitch deck analyzed")
+
+                    break  # Only analyze first pitch deck
+
+        else:
+            print("\n2. No pitch deck attachments found")
+
+        # 3. Research company
+        print("\n3. Researching company...")
+        company_research = self.company_researcher.research_company(
+            company_info,
+            web_search_available=True
+        )
+        print("   ✓ Company research completed")
+
+        # 4. Research founders
+        print("\n4. Researching founders...")
+        founder_research = self.founder_researcher.research_founders(
+            company_name,
+            founder_names=None,  # Will be extracted from email
+            email_context=company_info.get('email_body', '')
+        )
+        print("   ✓ Founder research completed")
+
+        # 5. Generate investment recommendation
+        print("\n5. Generating investment recommendation...")
+        recommendation = self.investment_scorer.generate_recommendation(
+            company_research,
+            founder_research,
+            pitch_analysis,
+            max_allocation=self.config['investment']['max_allocation']
+        )
+        print(f"   ✓ Recommendation: {recommendation['recommendation']}")
+        print(f"   ✓ Confidence: {recommendation['confidence']:.0%}")
+        print(f"   ✓ Suggested Allocation: ${recommendation['suggested_allocation']:,}")
+
+        # 6. Save analysis
+        print("\n6. Saving analysis...")
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        safe_company_name = "".join(c if c.isalnum() else "_" for c in company_name)
+        filename = f"{safe_company_name}_{timestamp}.json"
+
+        full_analysis = {
+            'email_id': message_id,
+            'company_info': company_info,
+            'company_research': company_research,
+            'founder_research': founder_research,
+            'pitch_analysis': pitch_analysis,
+            'recommendation': recommendation,
+            'analyzed_at': datetime.now().isoformat(),
+            'config': self.config
+        }
+
+        output_path = self.data_dir / filename
+        with open(output_path, 'w') as f:
+            json.dump(full_analysis, f, indent=2)
+
+        print(f"   ✓ Saved to: {output_path}")
+
+        # 7. Send result email
+        print("\n7. Sending results email...")
+        self.send_results_email(full_analysis)
+        print("   ✓ Email sent")
+
+        # 8. Mark original email as read
+        self.email_monitor.mark_as_read(message_id)
+        print("   ✓ Marked email as read")
+
+        print(f"\n{'='*60}")
+        print(f"Analysis complete for {company_name}")
+        print(f"{'='*60}\n")
+
+        return full_analysis
+
+    def send_results_email(self, analysis: Dict):
+        """
+        Send analysis results via email.
+
+        Args:
+            analysis: Full analysis dict
+        """
+        recommendation = analysis['recommendation']
+        company_name = recommendation['company_name']
+
+        subject = f"[AgenticInvestor] {recommendation['recommendation']} - {company_name}"
+
+        body = self.investment_scorer.format_recommendation_email(
+            recommendation,
+            analysis['company_research'],
+            analysis['founder_research']
+        )
+
+        # Add analysis file path
+        body += f"\n\nFull analysis saved to: {analysis['analyzed_at']}"
+
+        # Send email to self
+        service = self.gmail.service or self.auth.get_gmail_service()
+        user_info = service.users().getProfile(userId='me').execute()
+        user_email = user_info['emailAddress']
+
+        self.gmail.send_message(
+            to=user_email,
+            subject=subject,
+            body=body
+        )
+
+    def run_once(self):
+        """Process all unread investment emails once."""
+        print("Checking for unread investment emails...")
+
+        emails = self.email_monitor.get_unread_emails()
+
+        if not emails:
+            print("No unread investment emails found.")
+            return
+
+        print(f"Found {len(emails)} unread investment email(s)\n")
+
+        for email in emails:
+            try:
+                self.process_email(email['id'])
+            except Exception as e:
+                print(f"Error processing email {email['id']}: {e}")
+                import traceback
+                traceback.print_exc()
+
+        print(f"\nProcessed {len(emails)} email(s)")
+
+    def run_daemon(self):
+        """Run continuously, checking for new emails periodically."""
+        check_interval = self.config['gmail']['check_interval']
+
+        print(f"Starting AgenticInvestor daemon...")
+        print(f"Checking for emails every {check_interval} seconds")
+        print(f"Press Ctrl+C to stop\n")
+
+        try:
+            while True:
+                self.run_once()
+                print(f"Sleeping for {check_interval} seconds...")
+                time.sleep(check_interval)
+        except KeyboardInterrupt:
+            print("\nStopping daemon...")
+
+
+def main():
+    parser = argparse.ArgumentParser(description='AgenticInvestor - AI Investment Analysis')
+    parser.add_argument('--once', action='store_true', help='Process emails once and exit')
+    parser.add_argument('--daemon', action='store_true', help='Run continuously')
+    parser.add_argument('--email-id', help='Process specific email ID')
+    parser.add_argument('--config', help='Path to config file')
+
+    args = parser.parse_args()
+
+    agent = AgenticInvestor(config_path=args.config)
+
+    if args.email_id:
+        agent.process_email(args.email_id)
+    elif args.daemon:
+        agent.run_daemon()
+    else:  # Default to --once
+        agent.run_once()
+
+
+if __name__ == '__main__':
+    main()
