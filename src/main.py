@@ -12,6 +12,7 @@ import time
 import argparse
 from pathlib import Path
 from datetime import datetime
+from typing import Dict
 
 # Add parent directory to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -213,19 +214,41 @@ class AgenticInvestor:
             body=body
         )
 
-    def run_once(self):
-        """Process all unread investment emails once."""
-        print("Checking for unread investment emails...")
+    def run_once(self, silent_if_empty: bool = True):
+        """
+        Process all unread investment emails once.
 
-        emails = self.email_monitor.get_unread_emails()
+        Args:
+            silent_if_empty: If True, don't print anything when no emails found
+        """
+        # Check labeled emails
+        labeled_emails = self.email_monitor.get_unread_emails()
 
-        if not emails:
-            print("No unread investment emails found.")
+        # Check forwarded emails with investment keywords
+        forwarded_emails = self.email_monitor.get_forwarded_investment_emails()
+
+        # Combine and deduplicate
+        all_email_ids = set()
+        all_emails = []
+
+        for email in labeled_emails + forwarded_emails:
+            if email['id'] not in all_email_ids:
+                all_email_ids.add(email['id'])
+                all_emails.append(email)
+
+        if not all_emails:
+            if not silent_if_empty:
+                print("No investment emails found.")
             return
 
-        print(f"Found {len(emails)} unread investment email(s)\n")
+        print(f"Found {len(all_emails)} investment email(s) to process")
+        if labeled_emails:
+            print(f"  - {len(labeled_emails)} from 'Investment Review' label")
+        if forwarded_emails:
+            print(f"  - {len(forwarded_emails)} forwarded with investment keywords")
+        print()
 
-        for email in emails:
+        for email in all_emails:
             try:
                 self.process_email(email['id'])
             except Exception as e:
@@ -233,7 +256,7 @@ class AgenticInvestor:
                 import traceback
                 traceback.print_exc()
 
-        print(f"\nProcessed {len(emails)} email(s)")
+        print(f"\nProcessed {len(all_emails)} email(s)")
 
     def run_daemon(self):
         """Run continuously, checking for new emails periodically."""

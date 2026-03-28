@@ -69,6 +69,38 @@ class EmailMonitor:
 
         return messages
 
+    def get_forwarded_investment_emails(self, from_email: str = "bajames@gmail.com") -> List[Dict]:
+        """
+        Find unread emails forwarded by user that appear investment-related.
+
+        Args:
+            from_email: Email address to filter forwarded emails from
+
+        Returns:
+            List of email metadata dicts
+        """
+        # Search for unread emails from user with investment keywords
+        investment_keywords = [
+            'investment', 'pitch', 'deck', 'funding', 'raise', 'round',
+            'seed', 'series', 'venture', 'startup', 'portfolio', 'investor',
+            'cap table', 'valuation', 'term sheet', 'due diligence'
+        ]
+
+        query_parts = [
+            f'from:{from_email}',
+            'is:unread',
+            f'({" OR ".join(investment_keywords)})'
+        ]
+
+        query = ' '.join(query_parts)
+
+        messages = self.gmail.list_messages(
+            query=query,
+            max_results=50
+        )
+
+        return messages
+
     def get_email_details(self, message_id: str) -> Dict:
         """
         Extract detailed information from an email.
