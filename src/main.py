@@ -214,24 +214,38 @@ class AgenticInvestor:
             body=body
         )
 
-    def run_once(self, silent_if_empty: bool = True):
+    def run_once(self, silent_if_empty: bool = True, backfill_days: int = 0):
         """
         Process all unread investment emails once.
 
         Args:
             silent_if_empty: If True, don't print anything when no emails found
+            backfill_days: If > 0, also process emails from past N days (not just unread)
         """
         # Check labeled emails
         labeled_emails = self.email_monitor.get_unread_emails()
 
-        # Check forwarded emails with investment keywords
-        forwarded_emails = self.email_monitor.get_forwarded_investment_emails()
+        # Check ALL emails from user (unread only, unless backfilling)
+        user_emails = self.email_monitor.get_all_emails_from_user(
+            only_unread=(backfill_days == 0),
+            days_back=max(7, backfill_days) if backfill_days > 0 else 7
+        )
+
+        # Filter user emails for investment-related content
+        investment_emails = []
+        for email in user_emails:
+            try:
+                details = self.email_monitor.get_email_details(email['id'])
+                if self.email_monitor.is_investment_related(details):
+                    investment_emails.append(email)
+            except Exception as e:
+                print(f"Error checking email {email['id']}: {e}")
 
         # Combine and deduplicate
         all_email_ids = set()
         all_emails = []
 
-        for email in labeled_emails + forwarded_emails:
+        for email in labeled_emails + investment_emails:
             if email['id'] not in all_email_ids:
                 all_email_ids.add(email['id'])
                 all_emails.append(email)
@@ -244,8 +258,10 @@ class AgenticInvestor:
         print(f"Found {len(all_emails)} investment email(s) to process")
         if labeled_emails:
             print(f"  - {len(labeled_emails)} from 'Investment Review' label")
-        if forwarded_emails:
-            print(f"  - {len(forwarded_emails)} forwarded with investment keywords")
+        if investment_emails:
+            print(f"  - {len(investment_emails)} detected from your emails")
+        if backfill_days > 0:
+            print(f"  - Including emails from past {backfill_days} days")
         print()
 
         for email in all_emails:
@@ -280,6 +296,7 @@ def main():
     parser.add_argument('--once', action='store_true', help='Process emails once and exit')
     parser.add_argument('--daemon', action='store_true', help='Run continuously')
     parser.add_argument('--email-id', help='Process specific email ID')
+    parser.add_argument('--backfill', type=int, metavar='DAYS', help='Backfill emails from past N days')
     parser.add_argument('--config', help='Path to config file')
 
     args = parser.parse_args()
@@ -290,6 +307,8 @@ def main():
         agent.process_email(args.email_id)
     elif args.daemon:
         agent.run_daemon()
+    elif args.backfill:
+        agent.run_once(silent_if_empty=False, backfill_days=args.backfill)
     else:  # Default to --once
         agent.run_once()
 

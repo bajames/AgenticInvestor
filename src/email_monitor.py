@@ -69,37 +69,70 @@ class EmailMonitor:
 
         return messages
 
-    def get_forwarded_investment_emails(self, from_email: str = "bajames@gmail.com") -> List[Dict]:
+    def get_all_emails_from_user(self, from_email: str = "bajames@gmail.com",
+                                  days_back: int = 7, only_unread: bool = True) -> List[Dict]:
         """
-        Find unread emails forwarded by user that appear investment-related.
+        Get all emails from user (will filter for investment content later).
 
         Args:
-            from_email: Email address to filter forwarded emails from
+            from_email: Email address to filter emails from
+            days_back: How many days back to search
+            only_unread: If True, only get unread emails
 
         Returns:
             List of email metadata dicts
         """
-        # Search for unread emails from user with investment keywords
-        investment_keywords = [
-            'investment', 'pitch', 'deck', 'funding', 'raise', 'round',
-            'seed', 'series', 'venture', 'startup', 'portfolio', 'investor',
-            'cap table', 'valuation', 'term sheet', 'due diligence'
-        ]
+        query_parts = [f'from:{from_email}']
 
-        query_parts = [
-            f'from:{from_email}',
-            'is:unread',
-            f'({" OR ".join(investment_keywords)})'
-        ]
+        if only_unread:
+            query_parts.append('is:unread')
+        else:
+            # Search recent emails (last N days)
+            import datetime
+            date_from = (datetime.datetime.now() - datetime.timedelta(days=days_back)).strftime('%Y/%m/%d')
+            query_parts.append(f'after:{date_from}')
 
         query = ' '.join(query_parts)
 
         messages = self.gmail.list_messages(
             query=query,
-            max_results=50
+            max_results=100
         )
 
         return messages
+
+    def is_investment_related(self, email_details: Dict) -> bool:
+        """
+        Determine if an email is investment-related.
+
+        Args:
+            email_details: Email details dict
+
+        Returns:
+            True if investment-related, False otherwise
+        """
+        subject = email_details.get('subject', '').lower()
+        body = email_details.get('body', '').lower()
+
+        # Check for attachments that might be pitch decks
+        has_pitch_attachment = any(
+            att['filename'].lower().endswith(('.pdf', '.pptx', '.ppt'))
+            for att in email_details.get('attachments', [])
+        )
+
+        investment_keywords = [
+            'investment', 'pitch', 'deck', 'funding', 'raise', 'round',
+            'seed', 'series', 'venture', 'startup', 'portfolio', 'investor',
+            'cap table', 'valuation', 'term sheet', 'due diligence',
+            'fundraising', 'pre-seed', 'angel', 'vc', 'equity'
+        ]
+
+        # Check if any keyword appears in subject or body
+        text_to_check = subject + ' ' + body[:1000]  # First 1000 chars of body
+
+        has_keywords = any(keyword in text_to_check for keyword in investment_keywords)
+
+        return has_keywords or has_pitch_attachment
 
     def get_email_details(self, message_id: str) -> Dict:
         """
