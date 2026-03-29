@@ -23,6 +23,7 @@ from src.company_research import CompanyResearcher
 from src.founder_research import FounderResearcher
 from src.pitch_analyzer import PitchAnalyzer
 from src.investment_scorer import InvestmentScorer
+from src.paper_analyzer import PaperAnalyzer
 from integrations.google import GoogleAuthManager, GmailClient
 
 import yaml
@@ -50,6 +51,7 @@ class AgenticInvestor:
         self.founder_researcher = FounderResearcher(model=self.config['anthropic']['model'])
         self.pitch_analyzer = PitchAnalyzer(model=self.config['anthropic']['model'])
         self.investment_scorer = InvestmentScorer(model=self.config['anthropic']['model'])
+        self.paper_analyzer = PaperAnalyzer(model=self.config['anthropic']['model'])
 
         # Setup data directory
         self.data_dir = Path(__file__).parent.parent / 'data' / 'analysis'
@@ -58,6 +60,127 @@ class AgenticInvestor:
         # Gmail for sending results
         self.auth = GoogleAuthManager()
         self.gmail = GmailClient(self.auth)
+
+    def process_research_paper(self, message_id: str, email_details: Dict) -> Dict:
+        """
+        Process a research paper email for investment potential.
+
+        Args:
+            message_id: Gmail message ID
+            email_details: Email details dict
+
+        Returns:
+            Dict with paper analysis
+        """
+        print("\n{'='*60}")
+        print("RESEARCH PAPER ANALYSIS")
+        print(f"{'='*60}\n")
+
+        # Extract paper content
+        paper_title = email_details.get('subject', 'Unknown Paper')
+        paper_body = email_details.get('body', '')
+
+        # Try to extract authors and URL from body
+        import re
+        authors = ""
+        paper_url = ""
+
+        # Look for arXiv URL
+        arxiv_match = re.search(r'(https?://arxiv\.org/[^\s<>"]+)', paper_body)
+        if arxiv_match:
+            paper_url = arxiv_match.group(1)
+
+        print(f"Paper: {paper_title}")
+        print(f"URL: {paper_url or 'Not found'}")
+        print()
+
+        # Analyze paper
+        print("Analyzing paper for investment potential...")
+        paper_analysis = self.paper_analyzer.analyze_paper(
+            paper_body,
+            paper_title,
+            authors,
+            paper_url
+        )
+        print("✓ Analysis complete")
+
+        # Generate summary
+        print("\nGenerating investment summary...")
+        summary = self.paper_analyzer.generate_investment_summary(paper_analysis)
+        print("✓ Summary generated")
+
+        # Save analysis
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        safe_title = "".join(c if c.isalnum() else "_" for c in paper_title[:50])
+        filename = f"paper_{safe_title}_{timestamp}.json"
+
+        full_analysis = {
+            'type': 'research_paper',
+            'email_id': message_id,
+            'paper_title': paper_title,
+            'paper_url': paper_url,
+            'paper_analysis': paper_analysis,
+            'investment_summary': summary,
+            'analyzed_at': datetime.now().isoformat()
+        }
+
+        output_path = self.data_dir / filename
+        with open(output_path, 'w') as f:
+            json.dump(full_analysis, f, indent=2)
+
+        print(f"\n✓ Saved to: {output_path}")
+
+        # Send result email
+        print("\nSending analysis email...")
+        self.send_paper_analysis_email(full_analysis)
+        print("✓ Email sent")
+
+        # Mark email as read
+        self.email_monitor.mark_as_read(message_id)
+        print("✓ Marked email as read")
+
+        print(f"\n{'='*60}")
+        print("Paper analysis complete")
+        print(f"{'='*60}\n")
+
+        return full_analysis
+
+    def send_paper_analysis_email(self, analysis: Dict):
+        """Send research paper analysis via email."""
+        paper_title = analysis['paper_title']
+        summary = analysis['investment_summary']
+
+        subject = f"[AgenticInvestor] Research Paper Analysis - {paper_title[:50]}"
+
+        body = f"""Research Paper Investment Analysis
+
+Paper: {paper_title}
+URL: {analysis.get('paper_url', 'N/A')}
+
+{summary}
+
+═══════════════════════════════════════════════════════════════
+
+FULL ANALYSIS
+
+{analysis['paper_analysis']['analysis']}
+
+═══════════════════════════════════════════════════════════════
+
+Analysis saved at: {analysis['analyzed_at']}
+
+— AgenticInvestor (Paper Analysis)
+"""
+
+        service = self.gmail.service or self.auth.get_gmail_service()
+        user_info = service.users().getProfile(userId='me').execute()
+        user_email = user_info['emailAddress']
+
+        self.gmail.send_message(
+            to=user_email,
+            subject=subject,
+            body=body
+        )
 
     def process_email(self, message_id: str) -> Dict:
         """
@@ -76,6 +199,13 @@ class AgenticInvestor:
         # 1. Extract email details
         print("1. Extracting email details...")
         email_details = self.email_monitor.get_email_details(message_id)
+
+        # Check if it's a research paper
+        if self.email_monitor.is_research_paper(email_details):
+            print("   Detected: Research Paper")
+            return self.process_research_paper(message_id, email_details)
+
+        print("   Detected: Investment Pitch")
         company_info = self.email_monitor.extract_company_info(email_details)
 
         company_name = company_info.get('company_name') or 'Unknown_Company'

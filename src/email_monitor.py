@@ -103,7 +103,7 @@ class EmailMonitor:
 
     def is_investment_related(self, email_details: Dict) -> bool:
         """
-        Determine if an email is investment-related.
+        Determine if an email is investment-related (pitch or research paper).
 
         Args:
             email_details: Email details dict
@@ -114,7 +114,7 @@ class EmailMonitor:
         subject = email_details.get('subject', '').lower()
         body = email_details.get('body', '').lower()
 
-        # Check for attachments that might be pitch decks
+        # Check for attachments that might be pitch decks or papers
         has_pitch_attachment = any(
             att['filename'].lower().endswith(('.pdf', '.pptx', '.ppt'))
             for att in email_details.get('attachments', [])
@@ -127,12 +127,43 @@ class EmailMonitor:
             'fundraising', 'pre-seed', 'angel', 'vc', 'equity'
         ]
 
+        # Research paper indicators
+        paper_keywords = [
+            'arxiv', 'paper', 'research', 'novel', 'algorithm',
+            'breakthrough', 'publication', 'journal', 'conference',
+            'proceedings', 'abstract', 'preprint'
+        ]
+
         # Check if any keyword appears in subject or body
         text_to_check = subject + ' ' + body[:1000]  # First 1000 chars of body
 
-        has_keywords = any(keyword in text_to_check for keyword in investment_keywords)
+        has_investment_keywords = any(keyword in text_to_check for keyword in investment_keywords)
+        has_paper_keywords = any(keyword in text_to_check for keyword in paper_keywords)
 
-        return has_keywords or has_pitch_attachment
+        return has_investment_keywords or has_paper_keywords or has_pitch_attachment
+
+    def is_research_paper(self, email_details: Dict) -> bool:
+        """
+        Determine if an email contains a research paper.
+
+        Args:
+            email_details: Email details dict
+
+        Returns:
+            True if research paper, False otherwise
+        """
+        subject = email_details.get('subject', '').lower()
+        body = email_details.get('body', '').lower()
+
+        paper_indicators = [
+            'arxiv', 'paper', 'research', 'abstract', 'preprint',
+            'publication', 'journal', 'conference', 'proceedings',
+            'doi:', 'arxiv.org'
+        ]
+
+        text_to_check = subject + ' ' + body[:1000]
+
+        return any(indicator in text_to_check for indicator in paper_indicators)
 
     def get_email_details(self, message_id: str) -> Dict:
         """
