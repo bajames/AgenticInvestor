@@ -130,10 +130,13 @@ class AgenticInvestor:
 
         print(f"\n✓ Saved to: {output_path}")
 
-        # Send result email
-        print("\nSending analysis email...")
-        self.send_paper_analysis_email(full_analysis)
-        print("✓ Email sent")
+        # Send result email (only if analysis succeeded)
+        try:
+            print("\nSending analysis email...")
+            self.send_paper_analysis_email(full_analysis)
+            print("✓ Email sent")
+        except Exception as e:
+            print(f"Warning: Failed to send email: {e}")
 
         # Mark email as read
         self.email_monitor.mark_as_read(message_id)
@@ -249,7 +252,7 @@ Analysis saved at: {analysis['analyzed_at']}
         print("\n3. Researching company...")
         company_research = self.company_researcher.research_company(
             company_info,
-            web_search_available=True
+            web_search_available=False
         )
         print("   ✓ Company research completed")
 
@@ -297,10 +300,13 @@ Analysis saved at: {analysis['analyzed_at']}
 
         print(f"   ✓ Saved to: {output_path}")
 
-        # 7. Send result email
-        print("\n7. Sending results email...")
-        self.send_results_email(full_analysis)
-        print("   ✓ Email sent")
+        # 7. Send result email (only if analysis succeeded)
+        try:
+            print("\n7. Sending results email...")
+            self.send_results_email(full_analysis)
+            print("   ✓ Email sent")
+        except Exception as e:
+            print(f"   Warning: Failed to send email: {e}")
 
         # 8. Mark original email as read
         self.email_monitor.mark_as_read(message_id)
@@ -394,15 +400,26 @@ Analysis saved at: {analysis['analyzed_at']}
             print(f"  - Including emails from past {backfill_days} days")
         print()
 
+        success_count = 0
         for email in all_emails:
             try:
                 self.process_email(email['id'])
+                success_count += 1
             except Exception as e:
+                error_msg = str(e)
+                # Check for API credit errors - silently skip these
+                if 'credit balance is too low' in error_msg or 'invalid_request_error' in error_msg:
+                    print(f"Skipping email {email['id']}: API credits insufficient")
+                    # Mark as read so we don't retry forever
+                    self.email_monitor.mark_as_read(email['id'])
+                    continue
+
                 print(f"Error processing email {email['id']}: {e}")
                 import traceback
                 traceback.print_exc()
 
-        print(f"\nProcessed {len(all_emails)} email(s)")
+        if success_count > 0:
+            print(f"\nSuccessfully processed {success_count} email(s)")
 
     def run_daemon(self):
         """Run continuously, checking for new emails periodically."""
